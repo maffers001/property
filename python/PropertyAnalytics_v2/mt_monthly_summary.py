@@ -364,56 +364,136 @@ def plot_drawings(df: pd.DataFrame, start: str, end: str, include_starling_spend
     return ax
 
 
-def plot_drawings_vs_property_net_bars(
-    df: pd.DataFrame,
-    dfPty: pd.DataFrame,
-    start: str,
-    end: str,
-    include_acct_personal_regular: bool = True,
-    account: str = "60-83-71 00558156",
-    include_cats: tuple[str, ...] = ("PersonalExpense", "RegularPayment"),
-):
-    """Plot grouped bars per month: Drawings (spent) vs NetPropertyIncome."""
-    start_ts = pd.to_datetime(start)
-    end_ts = pd.to_datetime(end)
-    monthly_idx = pd.date_range(start=start_ts, end=end_ts, freq="ME")
+STARLING_ACCOUNT = "60-83-71 00558156"
+BARCLAYS_3072_ACCOUNT = "20-53-97 30728691"
+# The business account was 3072 until Starling opened (first Starling transaction).
+STARLING_OPENED = pd.Timestamp("2022-08-05")
+
+
+def get_monthly_net_property_profit(df: pd.DataFrame) -> pd.Series:
+    """Monthly net property profit, worked out the same way as the rent statement 'Totals' Net.
+
+    For the properties listed in the rent statement: rent (OurRent + BealsRent) plus
+    PropertyExpense plus Mortgage (expenses and mortgage are negative amounts).
+    Then all ServiceCharge rows are added. Rows with a blank or unlisted Property are
+    left out, exactly as the rent statement leaves them out.
+    """
+    from mt_rent_statement import property_map
+
+    pids = {p.pid for p in property_map.values()}
+    cats = ["OurRent", "BealsRent", "PropertyExpense", "Mortgage"]
+    g = pd.Grouper(freq="ME")
+
+    by_property = df[df["Cat"].isin(cats) & df["Property"].isin(pids)].groupby(g)["Amount"].sum()
+    service_charges = df[df["Cat"] == "ServiceCharge"].groupby(g)["Amount"].sum()
+    return by_property.add(service_charges, fill_value=0).rename("NetPropertyProfit")
+
+
+def get_personal_out_of_business(df: pd.DataFrame) -> pd.DataFrame:
+    """Monthly money taken out of the business account for personal use (positive amounts).
+
+    The business account is Barclays 3072 until Starling opened (5 Aug 2022), and the Starling
+    account from then on. Columns:
+
+    - PersonalExpense: Cat PersonalExpense on the business account.
+    - Drawings: Cat Drawings on the business account.
+    - TransfersToHousehold: money moved from the business account into the household 4040
+      account. Before Starling these are the Funds4040 rows on 3072. On Starling they are the
+      Interbank payments to Ivana Valentino (the "mortgages" ones go to the mortgage account
+      and are business, so they are left out).
+    - Salary: Cat Salary on the business account.
+    """
+    if not isinstance(df.index, pd.DatetimeIndex):
+        df = df.copy()
+        df.index = pd.to_datetime(df.index, dayfirst=True, errors="coerce")
+
+    on_starling = df["Account"] == STARLING_ACCOUNT
+    on_3072_before_starling = (df["Account"] == BARCLAYS_3072_ACCOUNT) & (df.index < STARLING_OPENED)
+    on_business = on_starling | on_3072_before_starling
+
+    memo = df["Memo"].astype(str).str.lower()
+    starling_to_household = (
+        on_starling
+        & (df["Cat"] == "Interbank")
+        & memo.str.contains("valentino", na=False)
+        & ~memo.str.contains("mortgage", na=False)
+    )
+    old_to_household = on_3072_before_starling & (df["Cat"] == "Funds4040")
+
+    g = pd.Grouper(freq="ME")
+
+    def monthly_out(mask: pd.Series) -> pd.Series:
+        return -df.loc[mask, "Amount"].groupby(g).sum()
+
+    out = pd.DataFrame(
+        {
+            "PersonalExpense": monthly_out(on_business & (df["Cat"] == "PersonalExpense")),
+            "Drawings": monthly_out(on_business & (df["Cat"] == "Drawings")),
+            "TransfersToHousehold": monthly_out(starling_to_household | old_to_household),
+            "Salary": monthly_out(on_business & (df["Cat"] == "Salary")),
+        }
+    )
+    return out.fillna(0)
+
+
+def plot_net_profit_vs_personal_spend(df: pd.DataFrame, start: str, end: str):
+    """Per month: net property profit (blue) beside personal money out of the business account.
+
+    - Blue: net property profit (rent less mortgage less property expenses, as per the
+      rent statement notebooks).
+    - Red: PersonalExpense, Drawings and transfers to the household 4040 account.
+    - Yellow, stacked on the red: Salary.
+
+    The business account is 3072 before August 2022 and Starling after (see
+    get_personal_out_of_business). Amounts are shown positive (money out).
+    """
+    from matplotlib.patches import Patch
+
+    monthly_idx = pd.date_range(start=pd.to_datetime(start), end=pd.to_datetime(end), freq="ME")
 
     if not isinstance(df.index, pd.DatetimeIndex):
         df = df.copy()
         df.index = pd.to_datetime(df.index, dayfirst=True, errors="coerce")
 
-    if not isinstance(dfPty.index, pd.DatetimeIndex):
-        dfPty = dfPty.copy()
-        dfPty.index = pd.to_datetime(dfPty.index)
+    net = get_monthly_net_property_profit(df).reindex(monthly_idx, fill_value=0)
+    personal = get_personal_out_of_business(df).reindex(monthly_idx, fill_value=0)
 
-    s_draw = sumOf(df, "Drawings")
-
-    if include_acct_personal_regular:
-        mask = (df["Account"] == account) & (df["Cat"].isin(include_cats))
-        s_extra = df.loc[mask, "Amount"].groupby(pd.Grouper(freq="ME")).sum()
-        s_spent = s_draw.fillna(0).abs().add(s_extra.fillna(0).abs(), fill_value=0)
-    else:
-        s_spent = s_draw.abs()
-
-    s_spent = s_spent.reindex(monthly_idx, fill_value=0)
-    s_net = dfPty["NetProfit"].reindex(monthly_idx, fill_value=0)
-
-    df_bar = pd.DataFrame({"Drawings": s_spent, "NetPropertyIncome": s_net})
+    df_bar = pd.DataFrame(
+        {
+            "NetPropertyProfit": net,
+            "PersonalSpend": personal["PersonalExpense"] + personal["Drawings"] + personal["TransfersToHousehold"],
+            "Salary": personal["Salary"],
+        }
+    )
     df_bar.index = df_bar.index.strftime("%b %y")
 
-    ax = df_bar.plot.bar(
-        stacked=False,
-        width=0.8,
-        figsize=(30, 15),
-        fontsize=20,
-        color=["red", "blue"],
+    ax = df_bar[["NetPropertyProfit"]].plot.bar(
+        position=1, width=0.4, color=["blue"], figsize=(30, 15), fontsize=20, legend=False
+    )
+    df_bar[["PersonalSpend", "Salary"]].plot.bar(
+        stacked=True,
+        ax=ax,
+        position=0,
+        width=0.4,
+        color=["red", "yellow"],
+        edgecolor="gray",
+        linewidth=0.5,
+        legend=False,
     )
 
     ax.axhline(0, linewidth=1, color="gray")
-    ax.set_title("Drawings vs Property Net Income", fontsize=22)
-    ax.set_ylabel("Amount (£)", fontsize=20)
+    ax.set_title("Net property profit vs personal spending out of the business account", fontsize=22)
+    ax.set_ylabel("Amount (\u00a3)", fontsize=20)
     ax.set_xlabel("Month", fontsize=20)
-    ax.legend(loc="upper left", prop={"size": 18})
+    ax.legend(
+        handles=[
+            Patch(facecolor="blue", label="Net property profit"),
+            Patch(facecolor="red", label="Personal expense, drawings and transfers to household"),
+            Patch(facecolor="yellow", edgecolor="gray", label="Salary"),
+        ],
+        loc="upper left",
+        prop={"size": 18},
+    )
     ax.grid(axis="y", linestyle="--", alpha=0.5)
 
     plt.show()
@@ -541,8 +621,21 @@ def format_with_year_footers(
         df_work.index = pd.to_datetime(df_work.index, errors="coerce", dayfirst=True)
     df_work = df_work.sort_index()
 
+    # A heading row (the column names) is repeated before each year after the first.
+    # Its index label is zero-width spaces, unique per heading, so it stays distinct
+    # from the month rows and can be styled.
+    heading_marker = "\u200b"
+
+    def _heading_row(n: int) -> pd.DataFrame:
+        cells = {c: c for c in df_work.columns}
+        row = pd.DataFrame([cells], index=[heading_marker * n], columns=df_work.columns)
+        return row.astype(object)
+
     pieces = []
-    for year, g in df_work.groupby(df_work.index.year, sort=True):
+    for i, (year, g) in enumerate(df_work.groupby(df_work.index.year, sort=True)):
+        if i > 0:
+            pieces.append(_heading_row(i))
+
         g_disp = g.copy()
         g_disp.index = g_disp.index.strftime(date_format)
         pieces.append(g_disp)
@@ -562,11 +655,25 @@ def format_with_year_footers(
         overall_tot.index = ["Total"]
         out = pd.concat([out, overall_avg, overall_tot], axis=0)
 
-    styler = out.style.format(f"{{:,.{round_dp}f}}")
+    def _fmt(v):
+        if isinstance(v, str):
+            return v
+        return f"{v:,.{round_dp}f}"
+
+    styler = out.style.format(_fmt)
+
+    def _is_heading(name) -> bool:
+        return isinstance(name, str) and name != "" and set(name) == {heading_marker}
 
     def _row_style(row):
-        name = str(row.name)
+        name = row.name
         rules = []
+        if _is_heading(name):
+            rules.append("font-weight: bold")
+            rules.append("text-align: right")
+            rules.append("border-bottom: 1px solid black")
+            return ["; ".join(rules)] * len(row)
+        name = str(name)
         if name.endswith("Average") or name == "Average":
             rules.append("border-top: 3px solid black")
             rules.append("font-weight: bold")
