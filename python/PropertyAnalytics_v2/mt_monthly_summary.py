@@ -365,9 +365,9 @@ def plot_drawings(df: pd.DataFrame, start: str, end: str, include_starling_spend
 
 
 STARLING_ACCOUNT = "60-83-71 00558156"
-BARCLAYS_3072_ACCOUNT = "20-53-97 30728691"
-# The business account was 3072 until Starling opened (first Starling transaction).
-STARLING_OPENED = pd.Timestamp("2022-08-05")
+# The property business became a limited company on 1 Aug 2022 and the Starling business
+# account was opened then. Business-account figures before this date are not comparable.
+INCORPORATION_DATE = pd.Timestamp("2022-08-01")
 
 
 def get_monthly_net_property_profit(df: pd.DataFrame) -> pd.Series:
@@ -390,35 +390,31 @@ def get_monthly_net_property_profit(df: pd.DataFrame) -> pd.Series:
 
 
 def get_personal_out_of_business(df: pd.DataFrame) -> pd.DataFrame:
-    """Monthly money taken out of the business account for personal use (positive amounts).
+    """Monthly money taken out of the Starling business account for personal use.
 
-    The business account is Barclays 3072 until Starling opened (5 Aug 2022), and the Starling
-    account from then on. Columns:
+    Only covers the period since the business was incorporated (1 Aug 2022), when the
+    Starling account was opened. Amounts are positive (money out). Columns:
 
-    - PersonalExpense: Cat PersonalExpense on the business account.
-    - Drawings: Cat Drawings on the business account.
-    - TransfersToHousehold: money moved from the business account into the household 4040
-      account. Before Starling these are the Funds4040 rows on 3072. On Starling they are the
-      Interbank payments to Ivana Valentino (the "mortgages" ones go to the mortgage account
-      and are business, so they are left out).
-    - Salary: Cat Salary on the business account.
+    - PersonalExpense: Cat PersonalExpense on Starling.
+    - Drawings: Cat Drawings on Starling.
+    - TransfersToHousehold: Starling payments to Ivana Valentino categorised Interbank, which
+      are transfers into the household 4040 account (the "mortgages" ones go to the mortgage
+      account and are business, so they are left out).
+    - Salary: Cat Salary on Starling.
     """
     if not isinstance(df.index, pd.DatetimeIndex):
         df = df.copy()
         df.index = pd.to_datetime(df.index, dayfirst=True, errors="coerce")
 
-    on_starling = df["Account"] == STARLING_ACCOUNT
-    on_3072_before_starling = (df["Account"] == BARCLAYS_3072_ACCOUNT) & (df.index < STARLING_OPENED)
-    on_business = on_starling | on_3072_before_starling
+    on_starling = (df["Account"] == STARLING_ACCOUNT) & (df.index >= INCORPORATION_DATE)
 
     memo = df["Memo"].astype(str).str.lower()
-    starling_to_household = (
+    to_household = (
         on_starling
         & (df["Cat"] == "Interbank")
         & memo.str.contains("valentino", na=False)
         & ~memo.str.contains("mortgage", na=False)
     )
-    old_to_household = on_3072_before_starling & (df["Cat"] == "Funds4040")
 
     g = pd.Grouper(freq="ME")
 
@@ -427,10 +423,10 @@ def get_personal_out_of_business(df: pd.DataFrame) -> pd.DataFrame:
 
     out = pd.DataFrame(
         {
-            "PersonalExpense": monthly_out(on_business & (df["Cat"] == "PersonalExpense")),
-            "Drawings": monthly_out(on_business & (df["Cat"] == "Drawings")),
-            "TransfersToHousehold": monthly_out(starling_to_household | old_to_household),
-            "Salary": monthly_out(on_business & (df["Cat"] == "Salary")),
+            "PersonalExpense": monthly_out(on_starling & (df["Cat"] == "PersonalExpense")),
+            "Drawings": monthly_out(on_starling & (df["Cat"] == "Drawings")),
+            "TransfersToHousehold": monthly_out(to_household),
+            "Salary": monthly_out(on_starling & (df["Cat"] == "Salary")),
         }
     )
     return out.fillna(0)
@@ -444,12 +440,14 @@ def plot_net_profit_vs_personal_spend(df: pd.DataFrame, start: str, end: str):
     - Red: PersonalExpense, Drawings and transfers to the household 4040 account.
     - Yellow, stacked on the red: Salary.
 
-    The business account is 3072 before August 2022 and Starling after (see
-    get_personal_out_of_business). Amounts are shown positive (money out).
+    Only shows months since the business was incorporated (1 Aug 2022, when the Starling
+    account was opened). An earlier start date is moved forward to that date. Amounts are
+    shown positive (money out).
     """
     from matplotlib.patches import Patch
 
-    monthly_idx = pd.date_range(start=pd.to_datetime(start), end=pd.to_datetime(end), freq="ME")
+    chart_start = max(pd.to_datetime(start), INCORPORATION_DATE)
+    monthly_idx = pd.date_range(start=chart_start, end=pd.to_datetime(end), freq="ME")
 
     if not isinstance(df.index, pd.DatetimeIndex):
         df = df.copy()
@@ -482,7 +480,11 @@ def plot_net_profit_vs_personal_spend(df: pd.DataFrame, start: str, end: str):
     )
 
     ax.axhline(0, linewidth=1, color="gray")
-    ax.set_title("Net property profit vs personal spending out of the business account", fontsize=22)
+    ax.set_title(
+        "Net property profit vs personal spending out of the business account\n"
+        "Only since the business was incorporated as a limited company (1 Aug 2022)",
+        fontsize=22,
+    )
     ax.set_ylabel("Amount (\u00a3)", fontsize=20)
     ax.set_xlabel("Month", fontsize=20)
     ax.legend(
@@ -491,9 +493,14 @@ def plot_net_profit_vs_personal_spend(df: pd.DataFrame, start: str, end: str):
             Patch(facecolor="red", label="Personal expense, drawings and transfers to household"),
             Patch(facecolor="yellow", edgecolor="gray", label="Salary"),
         ],
-        loc="upper left",
+        loc="upper center",
+        ncol=3,
         prop={"size": 18},
     )
+    # Margin on the left so the first bar is not clipped, and headroom so the legend
+    # does not sit on top of the tallest bars.
+    ax.set_xlim(-1, len(df_bar))
+    ax.set_ylim(top=ax.get_ylim()[1] * 1.12)
     ax.grid(axis="y", linestyle="--", alpha=0.5)
 
     plt.show()
