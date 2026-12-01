@@ -279,12 +279,58 @@ def load_starling(filepath: str | Path, import_batch_id: str) -> tuple[list[dict
     return raw_rows, canonical_rows
 
 
-def load_month_files(bank_download_dir: Path, month_str: str, import_batch_id: str | None = None) -> tuple[list[dict], list[dict]]:
+class MissingBankFilesError(FileNotFoundError):
+    """Raised when one or more of the four expected bank files for a month is missing."""
+
+    def __init__(self, month_str: str, missing: list[Path], bank_download_dir: Path):
+        self.month_str = month_str
+        self.missing = missing
+        self.bank_download_dir = bank_download_dir
+        names = "\n".join(f"  - {p.name}" for p in missing)
+        super().__init__(
+            f"Cannot run {month_str}: {len(missing)} of 4 bank file(s) not found in {bank_download_dir}:\n"
+            f"{names}\n"
+            f"Expected names: BC_4040_{month_str}.csv, BC_3072_{month_str}.csv, "
+            f"BC_6045_{month_str}.csv, StarlingStatement_YYYY-MM.csv"
+        )
+
+
+def expected_month_files(bank_download_dir: Path, month_str: str) -> list[Path]:
+    """The four bank files expected for a month (month_str e.g. 'OCT2025')."""
+    dt = pd.to_datetime("01" + month_str, format="%d%b%Y")
+    return [
+        bank_download_dir / f"BC_6045_{month_str}.csv",
+        bank_download_dir / f"BC_3072_{month_str}.csv",
+        bank_download_dir / f"BC_4040_{month_str}.csv",
+        bank_download_dir / f"StarlingStatement_{dt.strftime('%Y-%m')}.csv",
+    ]
+
+
+def require_month_files(bank_download_dir: Path, month_str: str) -> None:
+    """Raise MissingBankFilesError unless all four bank files for the month exist."""
+    bank_download_dir = Path(bank_download_dir)
+    missing = [p for p in expected_month_files(bank_download_dir, month_str) if not p.exists()]
+    if missing:
+        raise MissingBankFilesError(month_str, missing, bank_download_dir)
+
+
+def load_month_files(
+    bank_download_dir: Path,
+    month_str: str,
+    import_batch_id: str | None = None,
+    require_all: bool = False,
+) -> tuple[list[dict], list[dict]]:
     """Load all four bank files for a month. month_str e.g. 'OCT2025'.
     Returns combined (raw_rows, canonical_rows).
+
+    If require_all is True, raises MissingBankFilesError when any of the four files is
+    missing. Default False keeps backtest/historical scans tolerant of older months.
     """
     if import_batch_id is None:
         import_batch_id = month_str
+
+    if require_all:
+        require_month_files(bank_download_dir, month_str)
 
     dt = pd.to_datetime("01" + month_str, format="%d%b%Y")
     starling_date_str = dt.strftime("%Y-%m")

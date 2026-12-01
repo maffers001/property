@@ -10,7 +10,7 @@ from .config import (
 )
 from .db import init_db, get_db
 from .db_backup import MonthAlreadyImported, month_import_counts, snapshot_db
-from .importers import load_month_files, month_posted_date_bounds
+from .importers import load_month_files, month_posted_date_bounds, require_month_files
 from .engine import run_engine
 from .export import (
     build_output_dataframe, write_xlsx, write_csv,
@@ -290,6 +290,9 @@ def run_month(
     db = db_path or DB_PATH
     gen_dir = Path(output_dir) if output_dir else GENERATED_DIR
 
+    # Fail fast (before the existing-month guard, DB snapshot or any wipe) if a bank file is missing.
+    require_month_files(bd_dir, month_str)
+
     existing = month_import_counts(month_str, db)
     if existing["n_tx"] > 0 and not yes:
         raise MonthAlreadyImported(month_str, existing)
@@ -301,7 +304,7 @@ def run_month(
     seed_db(db)
 
     # 1. Import bank CSVs
-    raw_rows, canonical_rows = load_month_files(bd_dir, month_str)
+    raw_rows, canonical_rows = load_month_files(bd_dir, month_str, require_all=True)
     print(f"Loaded {len(canonical_rows)} transactions for {month_str}")
 
     with get_db(db) as conn:

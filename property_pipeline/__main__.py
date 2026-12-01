@@ -89,6 +89,7 @@ def main():
     if args.command == "run_month":
         from .pipeline import run_month
         from .db_backup import MonthAlreadyImported
+        from .importers import MissingBankFilesError
 
         run_kwargs = dict(
             month_str=args.month,
@@ -100,12 +101,17 @@ def main():
             yes=bool(args.yes),
         )
         try:
-            result = run_month(**run_kwargs)
-        except MonthAlreadyImported as e:
-            if not _confirm_rerun(e.month_str, e.counts):
-                print("Aborted.")
-                sys.exit(1)
-            result = run_month(**{**run_kwargs, "yes": True})
+            try:
+                result = run_month(**run_kwargs)
+            except MonthAlreadyImported as e:
+                if not _confirm_rerun(e.month_str, e.counts):
+                    print("Aborted.")
+                    sys.exit(1)
+                result = run_month(**{**run_kwargs, "yes": True})
+        except MissingBankFilesError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            print("Nothing was imported, snapshotted or changed.", file=sys.stderr)
+            sys.exit(2)
         print(f"\nDone. {result['total_transactions']} transactions, {result['needs_review']} need review.")
 
     elif args.command == "finalize_month":

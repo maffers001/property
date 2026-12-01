@@ -1,0 +1,1 @@
+Date,tx_id,raw_row_id,import_batch_id,source_bank,source_account,posted_date,amount,currency,counterparty,reference,memo,type,balance,bank_txn_number,bank_category,bank_subcategory,effective_subcategory,match_text,description_x,parent_tx_id,is_superseded,property_code,category,subcategory,description_y,confidence,rule_id,rule_strength,needs_review,source
